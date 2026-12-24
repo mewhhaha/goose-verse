@@ -78,7 +78,7 @@ function frame(){
  if(reduced.matches||failed){fallback();return}
  try{
   if(!renderer){
-   const settings={alpha:false,antialias:true,powerPreference:'low-power',stencil:false};
+   const settings={alpha:false,antialias:false,powerPreference:'low-power',stencil:false};
    const context=canvas.getContext('webgl2',settings);
    if(!context){stop();return}
    renderer=new T.WebGLRenderer({canvas,context,...settings});
@@ -91,7 +91,9 @@ function frame(){
   const resized=lastW!==w||lastH!==h;
   if(resized){
    lastW=w;lastH=h;
-   renderer.setPixelRatio(min(window.devicePixelRatio||1,1.5,Math.sqrt(2000000/(w*h))));
+   // Preserve the DOM at full device resolution. The canvas alone uses
+   // nearest-neighbour scaling, with slightly finer sampling on phones.
+   renderer.setPixelRatio(min(w<640?1:.75,960/w,Math.sqrt(600000/(w*h))));
    renderer.setSize(w,h,false)
   }
   const distance=story.offsetHeight-h;
@@ -123,15 +125,93 @@ async function load(){
 }
 reduced.addEventListener('change',()=>load().catch(stop));
 load().catch(stop);
+// All pigments below are authored in display space. A single surface shader
+// combines the pattern with analytic lighting. No textures or shadow targets.
+function pigment(body,variant=0){
+ const shared='varying vec3 localP, worldN, eye; varying vec2 st;\n';
+ return new T.ShaderMaterial({
+  side:T.DoubleSide,defines:{KIND:variant},
+  vertexShader:shared+`
+   void main(){
+    vec4 world=modelMatrix*vec4(position,1.);
+    worldN=(normalMatrix*normal)*mat3(viewMatrix);
+    localP=position; st=uv; eye=cameraPosition-world.xyz;
+    gl_Position=projectionMatrix*viewMatrix*world;
+   }`,
+  fragmentShader:shared+`
+   float sat(float x){return clamp(x,0.,1.);}
+   float band(float a,float width,float x){
+    float w=max(fwidth(x)*.55,.001);
+    return 1.-smoothstep(width-w,width+w,abs(a-x));
+   }
+   void main(){
+    vec3 V=normalize(eye),N=normalize(worldN);
+    if(dot(V,N)<0.) N=-N;
+    float rim=1.-sat(dot(V,N)); rim*=rim;
+    vec3 col;
+    ${body}
+    gl_FragColor=vec4(col,1.);
+   }`
+ })
+}
+
+const plumage=`// Amber key, sky fill, cool reflected lake and a grazing highlight.
+vec3 L=normalize(vec3(-.76,.85,-.46));
+float sun=dot(N,L);
+float value=.45*sat(.5+.55*N.y)+.55*smoothstep(-.52,.67,sun);
+vec3 shade=mix(vec3(.54,.57,.71),vec3(.945,.817,.745),smoothstep(.0,.56,value));
+col=mix(shade,vec3(1.,.966,.846),smoothstep(.46,.88,value));
+col+=vec3(.0,.105,.11)*sat(-N.y);
+#if KIND==1
+ // Overlapping rows of coverts. Project onto each wing's own curved surface.
+ vec2 q=vec2(localP.x*4.1-localP.y*.7,localP.y*2.35);
+ float layer=floor(q.x);
+ float v=fract(q.y+layer*.5)-.5;
+ float edge=fract(q.x)-.82+1.66*v*v;
+ float ink=(1.-smoothstep(.015,.096,abs(edge)))*(1.-smoothstep(.32,.49,abs(v)));
+ float mask=smoothstep(.12,.54,abs(localP.z));
+ float spine=(1.-smoothstep(.0,.055,abs(v)))*smoothstep(.2,.58,fract(q.x));
+ col+=mask*(vec3(.14,.113,.078)*spine+vec3(.056,.04,.02)*band(-.10,.052,edge)-vec3(.12,.13,.16)*ink);
+ col-=vec3(.05,.055,.075)*(1.-smoothstep(-.88,.05,localP.y));
+#elif KIND==2
+ // Flight feathers
+ col*=vec3(.99,.956,.92);
+ col+=.08*band(.0,.055,localP.y);
+#elif KIND==3
+ // Fine down, tapered at the cheeks
+ vec2 q=vec2(localP.x*9.,localP.y*6.);
+ float y=fract(q.y)-.5,x=fract(q.x+floor(q.y)*.5)-.5;
+ col-=vec3(.047,.037,.036)*(1.-smoothstep(.02,.11,abs(y+.8*abs(x)-.24)))*(1.-smoothstep(.14,.37,abs(x)))*sat(-localP.y+.22);
+#endif
+col+=vec3(.29,.18,.065)*rim*smoothstep(-.16,.66,sun);
+col+=vec3(.055,.11,.16)*rim*(1.-smoothstep(-.5,.29,N.y));
+`, knit=`float key=sat(dot(N,vec3(-.53,.62,.19))*.5+.54);
+vec2 q=st;
+#if KIND==1
+
+ float trim=band(.82,.018,q.x)+band(.88,.009,q.x);
+ float hem=band(.13,.033,q.y)+band(.87,.033,q.y);
+#else
+ float trim=band(.42,.019,q.y)+band(.60,.019,q.y);
+ float hem=0.;
+#endif
+float wale=abs(fract(q.x*26.)-.5);
+float loop=fract(q.y*5.+wale*.8);
+float thread=1.-smoothstep(.06,.30,abs(loop-.48));
+vec3 wool=mix(vec3(.39,.027,.12),vec3(.932,.159,.129),key);
+col=mix(wool,vec3(1.,.79,.41),sat(trim+.56*hem));
+col+=vec3(.122,.081,.054)*thread+vec3(.21,.088,.054)*rim;
+#if KIND==2
+ col*=.83;
+#endif
+`;
+
 function construct(scene,camera,renderer){
  const fog=0xffba88;
  scene.fog=new T.FogExp2(fog,.034);
  scene.add(new T.HemisphereLight(0xfff5eb,0xa2c5ff,1.89));
- const light=new T.DirectionalLight(0xffd9a1,3.24);light.position.set(-5,5,-7);scene.add(light,light.target);
- renderer.shadowMap.enabled=true;renderer.shadowMap.type=T.PCFShadowMap;
- light.castShadow=true;light.shadow.mapSize.set(1024,1024);light.shadow.normalBias=.012;
- Object.assign(light.shadow.camera,{left:-3,right:3,top:3,bottom:-3,near:.1,far:18});
- light.shadow.camera.updateProjectionMatrix();
+ const light=new T.DirectionalLight(0xffd997,3.64);light.position.set(-5,5,-7);scene.add(light,light.target);
+
  const fill=new T.DirectionalLight(0xfffaff,.71);fill.position.set(4,2,6);scene.add(fill);
  skybox(scene,`
  void main(){
@@ -208,13 +288,13 @@ function construct(scene,camera,renderer){
   }
  }
  batch(beds);
- const root=group(scene),bird=group(root), white=paint(0xfff7dc), wing=paint(0xfff1d8),edge=paint(0xe9d5ae),bill=paint(0xff7810),lower=paint(0xe8460a),mouth=paint(0x701a12),black=paint(0x070817,{roughness:.19}),glint=solid(0xffffff),red=paint(0xe32812),dark=paint(0xae160b);
+ const root=group(scene),bird=group(root), white=pigment(plumage), wing=pigment(plumage,1),edge=pigment(plumage,2),bill=paint(0xff8712,{roughness:.31}),lower=paint(0xe8460a),mouth=paint(0x701a12),black=paint(0x070817,{roughness:.19}),glint=solid(0xffffff),red=pigment(knit),dark=pigment(knit,2),woven=pigment(knit,1);
  oval(bird,white,.05,.32,0,1.01,.61,.625,32);
  oval(bird,white,-.5,.49,0,.55,.54,.55,26);
  tube(bird,white,[[.54,.37,0],[.99,.49,0],[1.41,.81,0]],u=>.466*(1-u)+.015,14,14,.56);
  tube(bird,white,[[-.52,.51,0],[-.75,.9,0],[-.825,1.34,0],[-.82,1.69,0],[-.955,1.97,0]],u=>W.neck(u),28,22);
  const head=group(bird,-.96,1.96,0);
- oval(head,white,0,.01,0,.417,.395,.39,32);
+ oval(head,pigment(plumage,3),0,.01,0,.417,.395,.39,32);
  // Bill, seam and nostrils
  oval(head,lower,-.48,-.158,0,.343,.087,.203,24);
  oval(head,mouth,-.496,-.127,0,.342,.041,.215,24);
@@ -228,7 +308,7 @@ function construct(scene,camera,renderer){
   const w=group(bird,0,.50,s*.49);
   oval(w,wing,.09,0,0,.76,.374,.21,24).rotation.z=.12;
   for(let k=0;k<5;k++){
-   oval(w,k===0?edge:wing,.47+.035*k,-.155+k*.089,s*.067,.47-.024*k,.10,.135,14).rotation.z=.17+.05*k
+   oval(w,edge,.47+.035*k,-.155+k*.089,s*.067,.47-.024*k,.10,.135,14).rotation.z=.17+.05*k
   }
  }
  const collar=group(bird,-.79,1.15,0);collar.rotation.z=.15;
@@ -237,7 +317,7 @@ function construct(scene,camera,renderer){
  const ribbon=group(collar,.23,.072,.226);
  for(let i=0;i<2;i++){
   let strip=surface(30,3,(u,v)=>[1.28*u-i*.26*u,.058*cos(7*u+i)-.22*u-.18*i*u+.145*v+u*u*.13,.25*u+.175*sin(4*u)+i*.08]);
-  let mat=i?dark:red;mat.side=T.DoubleSide;mesh(ribbon,strip,mat)
+  mesh(ribbon,strip,woven)
  }
  // Sunlit ripples and a lower-resolution reflected view.
  const wake=group(root),foam=solid(0xffefd0);
@@ -246,7 +326,7 @@ function construct(scene,camera,renderer){
   oval(wake,foam,u-.38,.015,s*(W.wake(u)+between(-.12,.12)),between(.07,.32),.006,.013,7).rotation.y=-s*.23
  }
  batch(wake);
- bird.traverse(m=>{if(m.isMesh)m.castShadow=m.receiveShadow=true});
+ 
  const mirror=new T.PerspectiveCamera(),target=new T.WebGLRenderTarget(480,280,{depthBuffer:true});
  const water=mesh(scene,new T.PlaneGeometry(160,160),new T.ShaderMaterial({
  uniforms:{reflection:{value:target.texture},center:{value:new T.Vector2()},phase:{value:0}},
@@ -279,7 +359,7 @@ function construct(scene,camera,renderer){
   if(resize)target.setSize(Math.round(canvas.width*.46),Math.round(canvas.height*.46));
   mirror.copy(camera);mirror.position.y=-y;aim.y*=-1;mirror.lookAt(aim);mirror.rotateZ(-W.bank(p));
   water.material.uniforms.center.value.set(x,z);water.material.uniforms.phase.value=p*18;
-  renderer.shadowMap.autoUpdate=false; renderer.shadowMap.needsUpdate=true;water.visible=false;renderer.setRenderTarget(target);renderer.render(scene,mirror);
+  water.visible=false;renderer.setRenderTarget(target);renderer.render(scene,mirror);
   water.visible=true;renderer.setRenderTarget(null);renderer.render(scene,camera)
  };
 }

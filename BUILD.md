@@ -22,15 +22,15 @@ Expected SHA-256 for the original inputs
 
 ```
 8e00cfdd906efb0ca22373918cdc0a3d758d246f2300a4ed90749bfd67704282  scene.wasm
-8a8b66b7b2fa4c96b8fbf514ac3a718c9017034e25f9b2385f0f6f66d95d965b  index.html
+04bcc4a49c68f6cb63a01f45220f5858590fcc37da1c671137b967916cb4d41a  index.html
 ```
 
 ## What to edit
 
 * `scene.goose` compiles to `scene.wasm`. Goose computes the swimming path, head and scarf movement, camera orbit, bank and target, mountain heights, neck profile and wake. The host supplies sine and cosine to Goose. No I/O is required.
-* `view.js` maps native scroll to a fraction between zero and one, passes it to the Wasm exports and uses Three.js to tessellate, shade and draw the scene in WebGL 2. It redraws on demand. Canvas resolution is capped at 1.5 device pixels per CSS pixel and two million pixels overall.
+* `view.js` maps native scroll to a fraction between zero and one, passes it to the Wasm exports and uses Three.js to tessellate, shade and draw the scene in WebGL 2. It redraws on demand. Only the scene uses nearest-neighbor display scaling. The drawing buffer uses 1 pixel per CSS pixel on screens below 640 CSS pixels wide and 0.75 otherwise, further capped at 960 pixels wide and 600,000 pixels total. The material shaders apply color patterns and analytic lighting directly. No shadow maps, external textures or postprocessing are used.
 * `template.html` holds the accessible navigation, directory, CSS, subset fonts and font licenses. Update the public links there.
-* `wide.webp`, `square.webp` and `tall.webp` are opening renders for reduced motion, disabled scripting or unavailable graphics. They are checked-in inputs. To refresh after an art change, open the new page at scroll zero in Chromium at 1600 × 1000, 1050 × 1200 and 780 × 1688 respectively. Wait for `html.live`, hide `nav,h1,.enter,.stage:after` with `display:none!important`, capture each viewport as WebP and rerun the packer.
+* `wide.webp`, `square.webp` and `tall.webp` are opening renders for reduced motion, disabled scripting or unavailable graphics. They are checked-in inputs. To refresh after an art change, open the new page at scroll zero in Chromium at 1440 × 900, 840 × 960 and 390 × 844 respectively. Immediately after the initial draw, in the same animation frame, sample `canvas.toDataURL("image/webp", .94)` at the native drawing buffer size. Save the three WebP images and rerun the packer.
 * `pack.mjs` bundles Three.js with its `THREE-LICENSE.txt`, the browser code, WebAssembly bytes and posters into `index.html`. Rerun it after edits. Changes made directly to the generated page will be overwritten.
 
 ## Preview
